@@ -645,6 +645,40 @@ ul.decks li {
 	padding: 0;
 }
 
+
+ul.decks ul.groupdecks {
+	margin: 0;
+	padding: 0;
+
+	--size: 200px;
+  	--gcard: 180px;
+}
+
+ul.decks li.group {
+	background: transparent;
+}
+
+ul.decks ul.groupdecks li {
+	display: block;
+	position: absolute;
+
+	width: calc(var(--gcard) - 20px);
+	height: calc(var(--gcard) - 20px);
+
+	margin: 0;
+	padding: 10px;
+
+	--offset: calc(
+    	(var(--size) - var(--gcard)) *
+    	(sibling-index() - 1) / max(sibling-count() - 1, 1)
+  	);
+
+	top: var(--offset);
+	left: var(--offset);
+
+	z-index: calc(sibling-count() - sibling-index());
+}
+
 ul.decks li a.main {
 
 	display: flex;
@@ -659,6 +693,13 @@ ul.decks li a.main {
 	line-height: 1.2em;
 
 	border: none;
+}
+
+ul.decks li.group a.main
+{
+	line-height: 1.0em;
+	display: block;
+	position: relative;
 }
 
 #body ul.decks li a.main:hover {

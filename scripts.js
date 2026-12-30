@@ -13,7 +13,7 @@ String.prototype.hash = function() {
 var misc_deck = {
 	"name": "Miscellaneous",
 	"typableSides": [0, 1],
-	"sides": ["Side A", "Aide B"],
+	"sides": ["Side A", "Side B"],
 	"cards": [
 		{"sides": ["Stevie Wonder", "Stevland Hardaway Morris"]},
 		{"sides": ["Gauss' birthday", '30 April 1977']},
@@ -23,11 +23,13 @@ var misc_deck = {
 
 /**
  * TODO:
+ *  - Load decks from general URLs
  *  - Automate syn syncing once RS is connected
  *  - remove atricle tag from non-article pages.
  *  - Move to flash.tiny.frl
  *  - Set up a welcome screen and some nice easy starter decks. 
  *  - Get rid of jQuery
+ *  - Convert HTML imports to script imports
  *  - Cache images. The preload doesn't guarantee it properly. 
  *  ! Non-uniform side selection: look at the sequence of corrects that determines the score
  *    and pick the front/back inversely proportional to how often it occurs.
@@ -35,13 +37,19 @@ var misc_deck = {
  *  - Mark specific cards as difficult manually
  *   -- Increases decay rate?
  *  - Pause decks for a week manually
- *  - Group decks
- *    - This is going to be a bit tricky, but worthwhile for languages.
+ *  ! Group decks
+ *    - Set a "group id" in a deck
+ *    - Decks with a score above a fixed threshold are automatically grouped if their
+ *      if matches.
  *  - Settings
  *    - Store these as an RS _object_.
  *    - Per deck settings.
- *  - Re-arrange decks by dragging (sortableJS).
-
+ *  - Re-arrange decks by dragging
+ *    v Make draggable (sortableJS).
+ *    - Save to RS on drag release event
+ *    - Make grouped decks undraggable. Add a switch to show grouped decks ungrouped.
+ *  - Check that group names don't contain colons or commas.
+ *  - Check that all decks in a group have matching "sides" and "typableSides" attributes
  */
 
 var lt = { // * top-level namespace
@@ -92,18 +100,20 @@ var lt = { // * top-level namespace
 		}
 
 		const file = await client.getFile('/leitner.json');
+		// console.log(file.contentType, typeof file.data, file.data); // getFile sometimes returns already parsed JSON or an ArrayBuffer
 
-		// TODO: Show default decks if not connected yet (can RS just use local storage and sync later?)
+		// TODO: Show default decks if not connected yet 
 
 		if (file && file.data) {
-			lt.deck_files = JSON.parse(file.data);
+			lt.deck_files = JSON.parse(file.data); // needed if client.getFile returns a string. Seems a bit fickle.
+			// lt.deck_files = file.data
 
 			console.log('Decks loaded from RS.', lt.deck_files)
 		} else {
 			console.log('Could not load decks.')
 		}		
 
-		// - load all decks
+		// - Load all decks
 		let rqs = [];
 		for (let pair of lt.deck_files)
 		{
@@ -111,14 +121,14 @@ var lt = { // * top-level namespace
 			[df, order] = pair
 
 			let prm;
-			if (df.startsWith('rs:')) { //load from RS
+			if (df.startsWith('rs:')) { // load from RS
 				const file = await client.getFile(df.slice(3));
 				if (file && file.data) {
 					var deck = JSON.parse(file.data);
 				} else console.log('Failed to load', df)
 				prm = lt.loadDeck(deck, order)
 
-			} else { //load locally
+			} else { // load locally
 				prm = $.getJSON(df).then(async function(deck) {await lt.loadDeck(deck, order);});
 			}
 
@@ -127,10 +137,24 @@ var lt = { // * top-level namespace
 
 		await Promise.all(rqs)
 
+		// Sort the decks
 		for (let [name, deck] of Object.entries(lt.decks))
 			lt.sortedDecks.push(deck);
 
 		lt.sortedDecks.sort((a, b) => a.order > b.order ? 1 : -1);
+
+		// Load a map from groups to decks
+		for (const [, deck] of Object.entries(lt.decks))
+			if (deck.hasOwnProperty('group'))
+			{
+				let group = deck.group;
+				if (!( group in lt.group2Deck))
+					lt.group2Deck[group] = []
+
+				lt.group2Deck[group].push(deck)
+			}
+
+		console.log('Collected groups.', lt.group2Deck)
 
 		// Load all templates
 		$('script[type="text/x-jsrender"]').each((idx, tmpl) =>
@@ -144,34 +168,21 @@ var lt = { // * top-level namespace
 	deck_files : [], // loaded from RS
 	
 	default_decks: [ // the deck list is initialized with these when the app is first used
-		['../decks/capitals.json', 0],
 		['../decks/us-states.json', 1],
 		['../decks/countries.json', 2],
 		['../decks/flags.json', 3],
-		['../decks/hanzi01.json', 4],
-		['../decks/esperanto01.json', 5],
-		// ['rs:/decks/misc.json', 6]
-		['../decks/invictus.json', 7],
-		['../decks/hanzi02.json', 8],
-		['../decks/pops.json', 9],
-		['../decks/morse.json', 10],
-		['../decks/german01.json', 11],
-		['../decks/spanish01.json', 12],
-		['../decks/hanzi03.json', 13],
-		['../decks/norwegian02.json', 14],
-		['../decks/norwegian01.json', 15],
-		['../decks/icelandic01.json', 16],
-        ['../decks/icelandic02.json', 17],
-        ['../decks/icelandic03.json', 18],
-        ['../decks/icelandic_numbers.json', 19],
-        ['../decks/icelandic_times.json', 20],
-		['../decks/frisbee.json', 21],
 	],
 
 	/**
 	 * Default number of cards per session (equals about 7 minutes for the average deck)
 	 */
 	defaultLimit : 100,
+
+	/**
+	 * Grouping threshold. Decks of the same group with scores above this threshold are _grouped_ for training (that is, 
+	 * combined into one big deck).
+	 */
+	groupThreshold : 0.97, // 0.97
 
 	/**
 	 * Holds the templates defined in _includes/templates.html. Loaded in init() from the
@@ -197,8 +208,14 @@ var lt = { // * top-level namespace
 	 */
 	sortedDecks : [],
 
+
 	/**
-	 * Takes a dictionary representing a deck, enriches it, and adds it to the set of
+	 * Map from group names to decks
+	 */
+	group2Deck : {},
+
+	/**
+	 * Takes a dictionary representing a deck, enriches it with various maps and unique ids, and adds it to the set of
 	 * decks in the namespace.
 	 */
 	loadDeck : async function(deck, order)
@@ -213,7 +230,7 @@ var lt = { // * top-level namespace
 		deck.cards.forEach((card) =>
 		{
 			// - generate (sufficiently) unique IDs for cards that don't
-			//   have them
+			//   have them (concatenate all the strings and hash the result)
 			if (!( 'id' in card))
 			{
 				let sumstr = deck.id  + ': ';
@@ -253,10 +270,9 @@ var lt = { // * top-level namespace
 				s2c.set(side, card)
 
 
-		// * Create a graph of similar cards (i.e. ones that are easily mistaken for each
-		//   other.
-		// -- For now, we only use user hints.
+		// * Load the similarity map
 		deck.sim = new Map()
+		let isGrouped = deck.hasOwnProperty('group') // Whether the deck is part of a group
 		if (deck.hasOwnProperty('similar'))
 			for (let coll of deck.similar)
 				for (let first of coll)
@@ -264,10 +280,27 @@ var lt = { // * top-level namespace
 						if (first !== second)
 						{
 							let c1 = s2c.get(first), c2 = s2c.get(second);
-							if (c1 == undefined)
-								throw `Error parsing similarity array: could not find card with side "${first}"`;
-							if (c2 == undefined)
-								throw `Error parsing similarity array: could not find card with side "${second}"`;
+							if (isGrouped)
+							{
+								// If the similarity map is part of a grouped deck, the hints may be part of future decks. We'll
+								// just ignore them if they're not part of the current deck.
+
+								if (c1 == undefined || c2 == undefined)
+									continue;
+
+								// If the deck is part of a group, we will make a group deck, where the similarities 
+								// are reloaded.
+
+								// TODO: Add a separate check at the end to ensure that all similarities in group deckas 
+								//       refer to existing cards.
+
+							} else 
+							{
+								if (c1 == undefined) 
+									throw `Error parsing similarity array: could not find card with side "${first}"`;
+								if (c2 == undefined)
+									throw `Error parsing similarity array: could not find card with side "${second}"`;								
+							}							 
 
 							let c1idx = deck.id2idx.get(c1.id), c2idx = deck.id2idx.get(c2.id);
 
@@ -279,12 +312,18 @@ var lt = { // * top-level namespace
 
 		console.log(deck.sim)
 		// TODO: Get statistics from events DB. Use transitive property for sampling?
-
 		// NOTE: Don't do this on the fly. Add an "analysis" button to each deck that
-		//       computes suggestions based on Levenshtein distance and events in db.
-		//       Let users copy and edit these suggestions into the deck.
+		//       computes suggestions based on Levenshtein distance and events in DB.
+		//       Let users copy and edit these suggestions into the deck manually.
 	},
 
+	/**
+	 * Masks out a proportion of the characters in a string with asterisks.
+	 * 
+	 * @param {*} text The string to mask.
+	 * @param {*} prop what proportion of chars to mask 
+	 * @returns The masked-out string.
+	 */
 	mask : function(text, prop)
 	{
 		let num = Math.floor(text.length * prop)
@@ -363,7 +402,6 @@ var lt = { // * top-level namespace
 		  return matrix[b.length][a.length];
 	},
 
-
 	/**
 	 * Scoring based on an approximation of the Leitner system.
 	 *
@@ -375,7 +413,7 @@ var lt = { // * top-level namespace
 	 * passed since the card was last seen. We assume, for now that the probability of
 	 * remembering a card decays uniformly by .95 per day.
 	 *
-	 * TODO: Factor in the longest gap between corrects in the sequence. If the use answers correct right 
+	 * TODO: Factor in the longest gap between corrects in the sequence. If the user answers correct right 
 	 *       away after a long time of not seeing the card, we can reduce the decay. This allows us to set 
 	 *       the decay quite high at first. The user needs to prove that their memory is stable over time.   
 	 */
@@ -402,9 +440,8 @@ var lt = { // * top-level namespace
 
 		for (let card of deck.cards)
 		{
-
 			await lt.db.events // latest seen
- 				.where('[deck+card]').equals([deck.id,card.id]).reverse().sortBy('timestamp')
+ 				.where('card').equals(card.id).reverse().sortBy('timestamp') // NB: moved from card + deck to just card ID (hopefully, this doesn't break?)
  				.then(function(events)
  				{
  					// Compute length of most recent contiguous sequence of successes
@@ -414,7 +451,6 @@ var lt = { // * top-level namespace
  							k ++;
  						else
  							break;
-
 
  					let ns = card.sides.length
  					let sidesCorrection = ((ns * ns - ns) / 2)
@@ -465,6 +501,16 @@ var lt = { // * top-level namespace
 		return rawText
 	},
 
+	/**
+	 * Create a progress bar for a deck. This shows a small colored rectangle for each card, which is red if the score is 0 and green if the score is 1.
+	 * 
+	 * TODO: Update for "metadeck"
+	 * 
+	 * @param {*} deck 
+	 * @param {*} targetIdx 
+	 * @param {*} target 
+	 * @param {*} tight 
+	 */
 	createProgress : function(deck, targetIdx, target, tight = false)
 	{
 
@@ -521,8 +567,6 @@ var lt = { // * top-level namespace
 		 * @param {Array} queue The queue of sessions to follow this session. Array of pairs
 		 *          containing the deck name as a string and the nr of cards in the session
 		 *          as an integer.
-		 *
-		 *
 		 */
 		startSession : async function(deck, queue, startTime = Date.now())
 		{
@@ -639,7 +683,7 @@ var lt = { // * top-level namespace
 		 *
 		 * The strategy is to keep the cards sorted, and to move from left to
 		 * right. Then at each point, we sample that particular card with the
-		 * probability that it will be answered incorrectly.
+		 * predicted probability that it will be answered incorrectly.
 		 *
 		 * NB: Assumes that the cards maintain a fixed order.
 		 */
@@ -699,6 +743,7 @@ var lt = { // * top-level namespace
 			lt.session.recent.push(res.id)
 			while(lt.session.recent.length > lt.session.recentMax)
 				lt.session.recent.shift()
+
 			// --  dequeue until buffer is at max size
 
 			console.log(res.sides[0])
@@ -766,7 +811,7 @@ var lt = { // * top-level namespace
 			let hasSim = deck.sim.has(deck.id2idx.get(card.id));
 			// -- Check if we have similarity hints for this card
 
-			// * If so, with some probability we switch the sample to one of its similars.
+			// * If so, with some probability we switch the sample to one of its similars. todo: !group
 			if (hasSim)
 			{
 				let sims = deck.sim.get(deck.id2idx.get(card.id));
@@ -784,7 +829,7 @@ var lt = { // * top-level namespace
 						card = newCard;
 				}
 			}
-			// -- The idea here is that if a card with similars drops to a low score, you
+			// -- The idea is that if a card with similars drops to a low score, you
 			//    can still pick it out from its similars, since that's always the card
 			//    you've been seeing recently. By switching a sampled card to
 			//    its similars we prevent this tactic, without needing to augment the score
@@ -793,8 +838,10 @@ var lt = { // * top-level namespace
 			let score = card.score != undefined ? card.score : 0.0;
 
 			let mcThreshold = hasSim ? 0.5 : 0.05;
-			// -- If we have similarity hints for this card, keep the MC probability high.
+			// -- If we have similarity hints for this card, keep the multiple choice probability high.
 			//    Otherwise, favor the typing exercises as the score gets higher.
+			// -- The reasoning here is that multiple choice questions feel like less work. If we can get more
+			//    learning with fewer typing exercises, that's a bonus.
 
 			if (_.random(0, 1, true) < Math.max(mcThreshold, 1.0 - score) || lt.session.deck.typableSides.length == 0)
 				lt.session.generateMC(card);
@@ -1055,12 +1102,13 @@ var lt = { // * top-level namespace
 		 * Generate a multiple-choice question. One of the sides of the card is shown, and
 		 * the user is asked to choose the correct value of another side out of three
 		 * options.
-		 *
+		 * 
+		 * @param {*} sampleTarget
+		 * @returns
 		 */
 		generateMC : function(sampleTarget)
 		{
 			let deck = lt.session.deck
-
 
 			let back  = _.sample(_.range(deck.sides.length));
 			let front = _.sample(
@@ -1171,7 +1219,6 @@ var lt = { // * top-level namespace
 		 *
 		 * If the score is low, alternatives are sampled uniformly. If the score is high,
 		 * and similarity hints are available, we sample similar cards.
-		 *
 		 */
 		sampleAlt : function(card, deck)
 		{
@@ -1200,7 +1247,7 @@ var lt = { // * top-level namespace
 
 			return res
 
-			// TODO: Add some noise with some probability
+			// todo: !group
 		},
 
 		/**
@@ -1384,7 +1431,10 @@ addEventListener('DOMContentLoaded', (event) =>
 
 		let params = new URLSearchParams(window.location.search);
 
-		if (params.has('deck'))
+		/**
+		 * Different page types
+		 */
+		if (params.has('deck')) 
 		{
 			if (params.has('list')) // list the cards in the deck (for purposes of debugging etc)
 			{
@@ -1421,14 +1471,8 @@ addEventListener('DOMContentLoaded', (event) =>
 					$('ul#cards').append(li);
 				});
 
-			} else // start a session with the deck
+			} else // * Start a session with the deck
 			{
-// 				// * Stop people from accidentally navigating away if they start a session with a target
-// 				if (params.has('limit'))
-// 					window.onbeforeunload = function() {
-// 						return true;
-// 					};
-
 				let queue = [];
 				if (params.get('queue'))
 				{
@@ -1442,12 +1486,93 @@ addEventListener('DOMContentLoaded', (event) =>
 				let startTime = (params.get('startTime') && params.get('startTime') != 'now') ?
 									params.get('startTime') : Date.now();
 
-
 				// * Start session
-				lt.session.startSession(lt.decks[params.get('deck')], queue, startTime);
+			 	const deckName = params.get('deck')
+
+
+				let deck;
+				if (deckName.startsWith('group:'))
+				{
+					// create group deck
+					const group = deckName.slice(6)
+
+					const groupMembers = [];
+					// collect decks in group
+					for (const deck of lt.sortedDecks)
+						if (deck.hasOwnProperty('group') && deck.group == group)
+							groupMembers.push(deck);
+
+					console.assert(groupMembers.length > 1, group, groupMembers.length, groupMembers)
+
+					deck = {}
+					deck.name = deckName // group:blah
+					deck.id = undefined // This shouldn't be used anywhere
+					deck.repetitionBoost = 1.0
+					deck.order = groupMembers[0]
+					deck.sides = groupMembers[0].sides
+					deck.typableSides = groupMembers[0].typableSides
+
+					deck.cards = []
+
+					// combine their cards
+					for(const gdeck of groupMembers)
+					{
+						deck.repetitionBoost = Math.max(deck.repetitionBoost, gdeck.repetitionBoost)
+						// -- if the rep boosts differ per group member, we take the maximum
+						//    This may cause odd behavior ... 
+
+						for(const card of gdeck.cards)
+							deck.cards.push(card)	
+					}
+
+					// collect all similarity maps
+
+					// * Map from card id to its index in the deck.cards array
+					deck.id2idx = new Map()
+					deck.cards.forEach((card, idx) => {
+						deck.id2idx.set(card.id, idx)
+					});
+
+					// * Create a dictionary mapping any side to its card
+					let s2c = new Map()
+					for (let card of deck.cards)
+						for (let side of card.sides)
+							s2c.set(side, card)
+
+					deck.sim = new Map()
+
+					for (const gdeck of groupMembers)
+						if (gdeck.hasOwnProperty('similar'))
+							for (const coll of gdeck.similar)
+								for (const first of coll)
+									for (const second of coll)
+										if (first !== second)
+										{
+											const c1 = s2c.get(first), c2 = s2c.get(second);
+											// If the similarity map is part of a grouped deck, the hints may be part of future decks. We'll
+											// just ignore them if they're not part of the current deck.
+
+											if (c1 == undefined || c2 == undefined)
+												continue;
+																					
+											const c1idx = deck.id2idx.get(c1.id), c2idx = deck.id2idx.get(c2.id);
+
+											if (! deck.sim.has(c1idx))
+												deck.sim.set(c1idx, []);
+
+											deck.sim.get(c1idx).push(c2idx);
+										}
+
+				} else
+				{
+					deck = lt.decks[deckName];
+				}
+
+				lt.session.startSession(deck, queue, startTime);
 			}
 		} else if (params.has('debug')) {
-
+			// * page for debugging stuff that can't be done through the console.
+			
 			$('article').append('DEBUG<br\>');
 			lt.db.events.count(count => {
 				$('article').append(`Number of events ${count}.`);
@@ -1474,21 +1599,105 @@ addEventListener('DOMContentLoaded', (event) =>
 
 			$("article").html($('<ul>', {id: 'decks', class: 'decks'}));
 
-			lt.sortedDecks.forEach((deck, i) =>
+			let groups = new Map() // maps group to index
+			let collected = []
+			// -- collects decks as single items and grouped decks as lists
+
+			lt.sortedDecks.forEach(deck =>
 			{
+				// * deck score
+				let progress = deck.numOver99 / deck.cards.length
+
 				console.log(deck, deck['numOver99'], deck.numOver99, deck.cards.length, (deck.numOver99 / deck.cards.length).toPrecision(2))
 
-				$('ul#decks').append(
-					lt.templates.decklink.render({
-						href: '/?deck=' + deck.name,
-						href_list: '/?deck=' + deck.name + '&list=true',
-						name: deck.name,
-						progress: (deck.numOver99 / deck.cards.length).toPrecision(2),
-						num: i,
-				}));
+				// Grouping logic: we go through the decks in order. For all the decks
+				// in a group, the _first deck with progress over the grouping threshold_ will 
+				// become a grouped deck and collect all the other decks with progress over the 
+				// grouding threshold. 
+				//   This will usually be the first deck in the group, but it could be that the 
+				// first deck drops below the threshold again, in which case it will need to be
+				// practiced in isolation for a bit.
 
-				lt.createProgress(deck, -1, `ul#decks li#deck-${i} div.progress`, true)
+				if (deck.hasOwnProperty('group'))
+				{
+					let group = deck.group
+					if (progress >= lt.groupThreshold)
+					{
+						
+						// if the group doesn't exist yet, create it
+						if (! groups.has(group))
+						{
+							groups.set(group, collected.length);
+							collected.push([])
+						}
+						
+						collected[groups.get(group)].push(deck)
 
+					} else 
+					{ 
+						// keep it out of the group, include as a solo deck
+						collected.push(deck);
+					}
+				} else {
+					collected.push(deck)
+				}
+			});
+
+			// Change any groups with only one member to single decks
+			let collectedNw = [];
+			collected.forEach((mdeck) =>
+				{
+					if (Array.isArray(mdeck) && mdeck.length == 1)
+						collectedNw.push(mdeck[0])
+					else
+						collectedNw.push(mdeck)
+				}
+			);
+
+			collected.forEach((mdeck, i) =>
+			{
+				if (Array.isArray(mdeck))
+				{ 
+					// Render a grouped deck
+
+					let group = mdeck[0].group 
+
+					$('ul#decks').append(
+						lt.templates.grouplink.render({
+							href: '/?deck=' + 'group:' + group,
+							num: i
+						})
+					);
+					
+					mdeck.forEach( deck =>
+					{
+						let progress = deck.numOver99 / deck.cards.length
+
+						$('ul#decks li#deck-'+i+ ' a.main').append(
+							lt.templates.groupcard.render({
+								name: deck.name,
+								progress: progress,
+							})
+						);
+					});
+
+				} else {
+
+					// Render a single deck
+
+					let progress = mdeck.numOver99 / mdeck.cards.length
+
+					$('ul#decks').append(
+						lt.templates.decklink.render({
+							href: '/?deck=' + mdeck.name,
+							href_list: '/?deck=' + mdeck.name + '&list=true',
+							name: mdeck.name,
+							progress: progress.toPrecision(2),
+							num: i,
+					}));
+
+					lt.createProgress(mdeck, -1, `ul#decks li#deck-${i} div.progress`, true)
+				}
 			});
 
 			// * Create a queue for the training session
@@ -1499,21 +1708,43 @@ addEventListener('DOMContentLoaded', (event) =>
 								 // 150 cards is about 10 minutes of active training
 
 			let queue = [];
- 			for (let deck of lt.sortedDecks)
+ 			for (const mdeck of collected) 
 			{
-
 				let numMult = _.random(1.0, 3.0); // The number of cards to practice
 				                                  // is the number under 99, times this.
+
+				const isGroup = Array.isArray(mdeck)
+
+				const name = isGroup ? 'group:'+mdeck[0].group : mdeck.name
 
 				// If the deck has more than two sides (or the first card in a deck with
 				//          variable sides), we increase the required number of practices.
 				// TODO: use the average nr of sides instead
-				let ns = deck.cards[0].sides.length;
+				let ns = isGroup ? mdeck[0].cards[0].sides.length : mdeck.cards[0].sides.length ;
 				let sidesCorrection = ((ns * ns - ns) / 2);
-				numMult *= sidesCorrection * deck.repetitionBoost;
+				const rb = isGroup ? mdeck[0].repetitionBoost : mdeck.repetitionBoost; 
+				numMult *= sidesCorrection * rb;
 
-				let score99 = (deck.numOver99 / deck.cards.length);
-				let prob = score99 < cutoff ? 1.0 : ((score99 - cutoff) / (1.0 - cutoff)) * probMult;
+				// TODO: Handle the rep boost better. Elsewhere we take the max over the group. 
+
+				let total, tOver99;
+				if (! isGroup) 
+				{
+					total = mdeck.cards.length;
+					tOver99 = mdeck.numOver99;				
+				} else
+				{
+					total = tOver99 = 0;
+					for (const deck of mdeck)
+					{	
+						tOver99 += deck.numOver99;
+						total += deck.cards.length;
+					}
+				}
+				const score99 = tOver99 / total;
+
+
+				const prob = score99 < cutoff ? 1.0 : ((score99 - cutoff) / (1.0 - cutoff)) * probMult;
 
 				// -- If the deck score is below the cutoff, force training on this deck
  				//    otherwise we train this deck with probability proportional to the
@@ -1522,13 +1753,13 @@ addEventListener('DOMContentLoaded', (event) =>
 				if (_.random(0, 1, true) < prob)
 				{
 
-					let num = parseInt(Math.min(remaining, (deck.cards.length - deck.numOver99) * numMult))
-					queue.push([deck.name, num])
+					let num = parseInt(Math.min(remaining, (total - tOver99) * numMult))
+					queue.push([name, num])
 
 					remaining -= num
 				} else
 				{
-					 console.log('Skipping ', deck.name, prob)
+					 console.log('Skipping ', name, prob)
 				}
 
 				if (remaining <= 0)
