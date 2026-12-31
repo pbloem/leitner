@@ -217,6 +217,8 @@ var lt = { // * top-level namespace
 	/**
 	 * Takes a dictionary representing a deck, enriches it with various maps and unique ids, and adds it to the set of
 	 * decks in the namespace.
+	 * 
+	 * That is, the object representing the deck is just the loaded json object, with stuff added to it. 
 	 */
 	loadDeck : async function(deck, order)
 	{
@@ -1499,8 +1501,13 @@ addEventListener('DOMContentLoaded', (event) =>
 					const groupMembers = [];
 					// collect decks in group
 					for (const deck of lt.sortedDecks)
-						if (deck.hasOwnProperty('group') && deck.group == group)
-							groupMembers.push(deck);
+						if (
+								deck.hasOwnProperty('group') && 
+								deck.group == group && 
+								deck.numOver99 / deck.cards.length >= lt.groupThreshold
+							)
+								groupMembers.push(deck);
+
 
 					console.assert(groupMembers.length > 1, group, groupMembers.length, groupMembers)
 
@@ -1644,15 +1651,13 @@ addEventListener('DOMContentLoaded', (event) =>
 			});
 
 			// Change any groups with only one member to single decks
-			let collectedNw = [];
-			collected.forEach((mdeck) =>
-				{
-					if (Array.isArray(mdeck) && mdeck.length == 1)
-						collectedNw.push(mdeck[0])
-					else
-						collectedNw.push(mdeck)
-				}
-			);
+			const collectedNw = [];
+			for (const mdeck of collected)
+				if (Array.isArray(mdeck) && mdeck.length == 1)
+					collectedNw.push(mdeck[0]);
+				else
+					collectedNw.push(mdeck);
+			collected = collectedNw;
 
 			collected.forEach((mdeck, i) =>
 			{
